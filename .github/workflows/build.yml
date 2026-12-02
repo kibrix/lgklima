@@ -1,0 +1,279 @@
+name: APK Derle
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Proje dosyalarini olustur
+        run: |
+          set -e
+          mkdir -p proje && cd proje
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_DOSYA'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.kadir.lgklima"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.kadir.lgklima"
+                  minSdk = 21
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildTypes { release { isMinifyEnabled = false } }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF_DOSYA
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_DOSYA'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.TRANSMIT_IR" />
+              <uses-feature android:name="android.hardware.consumerir" android:required="false" />
+              <application
+                  android:label="LG Klima"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_DOSYA
+          mkdir -p app/src/main/java/com/kadir/lgklima
+          cat > app/src/main/java/com/kadir/lgklima/MainActivity.kt <<'EOF_DOSYA'
+          package com.kadir.lgklima
+
+          import android.app.Activity
+          import android.content.Context
+          import android.graphics.Color
+          import android.hardware.ConsumerIrManager
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+
+              private var ir: ConsumerIrManager? = null
+
+              // Durum
+              private var power = false
+              private var mode = 4        // 0 soğut, 1 nem, 2 fan, 3 oto, 4 ısıt
+              private var temp = 24
+              private var fan = 5         // 1 düşük, 2 orta, 4 yüksek, 5 oto
+              private var lg2 = false     // false: LG (varsayılan), true: LG2
+
+              private lateinit var tvTemp: TextView
+              private lateinit var tvStatus: TextView
+              private lateinit var btnPower: Button
+              private val modeBtns = LinkedHashMap<Int, Button>()
+              private val fanBtns = LinkedHashMap<Int, Button>()
+              private lateinit var btnProto: Button
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  ir = getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
+                  buildUi()
+                  refresh()
+                  if (ir == null || ir?.hasIrEmitter() != true) {
+                      tvStatus.text = "Bu telefonda IR vericisi yok. Uygulama çalışmaz."
+                  } else {
+                      tvStatus.text = "Telefonun üstündeki IR vericisini klimaya doğrult."
+                  }
+              }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun btn(text: String, onClick: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = text
+                  b.textSize = 16f
+                  b.setOnClickListener { onClick() }
+                  return b
+              }
+
+              private fun row(vararg views: View): LinearLayout {
+                  val r = LinearLayout(this)
+                  r.orientation = LinearLayout.HORIZONTAL
+                  r.gravity = Gravity.CENTER
+                  for (v in views) {
+                      r.addView(v, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                  }
+                  return r
+              }
+
+              private fun buildUi() {
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(dp(16), dp(24), dp(16), dp(16))
+                  root.setBackgroundColor(Color.parseColor("#111111"))
+
+                  val title = TextView(this)
+                  title.text = "LG Klima Kumanda"
+                  title.textSize = 22f
+                  title.setTextColor(Color.WHITE)
+                  title.gravity = Gravity.CENTER
+                  root.addView(title)
+
+                  tvTemp = TextView(this)
+                  tvTemp.textSize = 64f
+                  tvTemp.setTextColor(Color.WHITE)
+                  tvTemp.gravity = Gravity.CENTER
+                  root.addView(tvTemp)
+
+                  root.addView(row(
+                      btn("−") { temp = (temp - 1).coerceAtLeast(16); send() },
+                      btn("+") { temp = (temp + 1).coerceAtMost(30); send() }
+                  ))
+
+                  val modes = listOf(4 to "Isıt", 0 to "Soğut", 3 to "Oto", 1 to "Nem", 2 to "Fan")
+                  val mb = modes.map { (m, name) ->
+                      val b = btn(name) { mode = m; send() }
+                      modeBtns[m] = b
+                      b
+                  }
+                  root.addView(row(mb[0], mb[1], mb[2]))
+                  root.addView(row(mb[3], mb[4]))
+
+                  val fans = listOf(5 to "Fan Oto", 1 to "Düşük", 2 to "Orta", 4 to "Yüksek")
+                  val fb = fans.map { (f, name) ->
+                      val b = btn(name) { fan = f; send() }
+                      fanBtns[f] = b
+                      b
+                  }
+                  root.addView(row(fb[0], fb[1]))
+                  root.addView(row(fb[2], fb[3]))
+
+                  btnPower = btn("AÇ") { power = !power; send() }
+                  btnPower.textSize = 20f
+                  root.addView(btnPower)
+
+                  btnProto = btn("") {
+                      lg2 = !lg2
+                      refresh()
+                      if (power) send()
+                  }
+                  root.addView(btnProto)
+
+                  tvStatus = TextView(this)
+                  tvStatus.setTextColor(Color.LTGRAY)
+                  tvStatus.gravity = Gravity.CENTER
+                  tvStatus.setPadding(0, dp(12), 0, 0)
+                  root.addView(tvStatus)
+
+                  setContentView(root)
+              }
+
+              private fun refresh() {
+                  tvTemp.text = "$temp°C"
+                  for ((m, b) in modeBtns) b.alpha = if (m == mode) 1f else 0.45f
+                  for ((f, b) in fanBtns) b.alpha = if (f == fan) 1f else 0.45f
+                  btnPower.text = if (power) "KAPAT" else "AÇ"
+                  btnProto.text = if (lg2) "Protokol: LG2 (değiştirmek için dokun)" else "Protokol: LG (değiştirmek için dokun)"
+              }
+
+              // ---- LG klima kodu (IRremoteESP8266 ir_LG ile aynı yapı, 28 bit) ----
+              private fun buildCode(): Long {
+                  if (!power) return 0x88C0051L // kapat komutu
+                  var raw = 0x88L shl 20
+                  raw = raw or ((temp - 15).toLong() shl 8)
+                  raw = raw or (mode.toLong() shl 12)
+                  raw = raw or (fan.toLong() shl 4)
+                  var sum = 0L
+                  for (i in 0 until 4) sum += (raw shr (4 + 4 * i)) and 0xF
+                  return raw or (sum and 0xF)
+              }
+
+              private fun buildPattern(code: Long): IntArray {
+                  val hdrMark = if (lg2) 3200 else 8500
+                  val hdrSpace = if (lg2) 9900 else 4250
+                  val bitMark = if (lg2) 480 else 550
+                  val p = ArrayList<Int>()
+                  p.add(hdrMark); p.add(hdrSpace)
+                  for (i in 27 downTo 0) {
+                      p.add(bitMark)
+                      p.add(if (((code shr i) and 1L) == 1L) 1600 else 550)
+                  }
+                  p.add(bitMark)       // bitiş işareti
+                  p.add(39750)         // boşluk
+                  return p.toIntArray()
+              }
+
+              private fun send() {
+                  refresh()
+                  val mgr = ir
+                  if (mgr == null || !mgr.hasIrEmitter()) {
+                      tvStatus.text = "Bu telefonda IR vericisi yok."
+                      return
+                  }
+                  val code = buildCode()
+                  try {
+                      mgr.transmit(38000, buildPattern(code))
+                      val adi = if (!power) "Kapat" else
+                          "${modeBtns[mode]?.text}, ${temp}°C, ${fanBtns[fan]?.text}"
+                      tvStatus.text = "Gönderildi: $adi\nKod: 0x" + java.lang.Long.toHexString(code).uppercase()
+                  } catch (e: Exception) {
+                      tvStatus.text = "Gönderilemedi: ${e.message}"
+                  }
+              }
+          }
+          EOF_DOSYA
+          cat > build.gradle.kts <<'EOF_DOSYA'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_DOSYA
+          cat > gradle.properties <<'EOF_DOSYA'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=false
+          kotlin.code.style=official
+          EOF_DOSYA
+          cat > settings.gradle.kts <<'EOF_DOSYA'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "LgKlima"
+          include(":app")
+          EOF_DOSYA
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: APK derle
+        working-directory: proje
+        run: gradle assembleDebug --no-daemon
+
+      - name: APK yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: LgKlima-apk
+          path: proje/app/build/outputs/apk/debug/app-debug.apk
