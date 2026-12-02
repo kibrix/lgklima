@@ -249,11 +249,11 @@ jobs:
           EOF_DOSYA
           cat > settings.gradle.kts <<'EOF_DOSYA'
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              repositories { google(); maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral(); gradlePluginPortal() }
           }
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories { google(); mavenCentral() }
+              repositories { google(); maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral() }
           }
           rootProject.name = "LgKlima"
           include(":app")
@@ -268,9 +268,15 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: APK derle
+      - name: APK derle (3 deneme)
         working-directory: proje
-        run: gradle assembleDebug --no-daemon
+        run: |
+          for i in 1 2 3; do
+            gradle assembleDebug --no-daemon && exit 0
+            echo "Deneme $i basarisiz, 45 sn sonra tekrar denenecek"
+            sleep 45
+          done
+          exit 1
 
       - name: APK yukle
         uses: actions/upload-artifact@v4
